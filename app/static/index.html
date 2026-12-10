@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pemindai Dokumen Bebas Bayangan — Kelompok 2 PCVK (T)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Document Shadow Removal — Hybrid PCD + Deep Learning</h1>
+      <p class="subtitle">Kelompok 2 PCVK (T) • EF234517 Teknik Informatika ITS</p>
+    </div>
+    <div class="status-pills" id="statusPills">
+      <span class="pill" id="modelBadge">Memuat status model...</span>
+      <span class="pill" id="ocrBadge">Memuat status OCR...</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel controls-panel">
+      <h2>1. Input &amp; Konfigurasi Pipeline</h2>
+
+      <div class="input-actions">
+        <label class="btn btn-primary" for="fileInput">
+          Pilih / Foto Dokumen
+          <input id="fileInput" type="file" accept="image/*" capture="environment" hidden />
+        </label>
+        <button class="btn btn-secondary" id="webcamToggleBtn" type="button">Buka Kamera</button>
+      </div>
+
+      <div class="webcam-box hidden" id="webcamBox">
+        <video id="webcamVideo" autoplay playsinline></video>
+        <div class="webcam-controls">
+          <button class="btn btn-primary" id="captureBtn" type="button">Ambil Foto</button>
+          <button class="btn btn-ghost" id="closeWebcamBtn" type="button">Tutup Kamera</button>
+        </div>
+      </div>
+
+      <div class="crop-section">
+        <div class="row-between">
+          <label class="toggle">
+            <input type="checkbox" id="autoCropToggle" checked />
+            <span>Auto-Crop &amp; Koreksi Perspektif</span>
+          </label>
+          <span class="badge hidden" id="confidenceBadge"></span>
+        </div>
+
+        <div class="canvas-wrap" id="canvasWrap">
+          <canvas id="cornerCanvas"></canvas>
+          <p class="empty-hint" id="canvasPlaceholder">Unggah foto atau ambil gambar kamera untuk melihat pratinjau sudut dokumen.</p>
+        </div>
+
+        <div class="row-actions">
+          <button class="btn btn-ghost btn-sm" id="redetectBtn" type="button" disabled>Deteksi Ulang</button>
+          <button class="btn btn-ghost btn-sm" id="resetCornersBtn" type="button" disabled>Reset Sudut</button>
+          <label class="toggle toggle-sm">
+            <input type="checkbox" id="useManualToggle" />
+            <span>Kunci Pakai 4 Titik Manual</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="options-grid">
+        <label class="field">
+          <span>Upsampling Resolusi Penuh</span>
+          <select id="upsampleMode">
+            <option value="gain_lab" selected>Multiplicative Gain (CIELAB) — Disarankan</option>
+            <option value="additive_rgb">Additive Residual (RGB) — Baseline</option>
+            <option value="gain_rgb">Multiplicative Gain (RGB)</option>
+          </select>
+        </label>
+
+        <label class="toggle">
+          <input type="checkbox" id="runOcrToggle" checked />
+          <span>Ekstrak Teks OCR (ind+eng) &amp; Searchable PDF</span>
+        </label>
+      </div>
+
+      <button class="btn btn-accent btn-full" id="processBtn" type="button" disabled>
+        Jalankan Penghilangan Bayangan
+      </button>
+      <p class="error-msg hidden" id="errorMsg"></p>
+    </section>
+
+    <section class="panel results-panel">
+      <div class="row-between">
+        <h2>2. Hasil Restorasi, Prior PCD &amp; OCR</h2>
+        <div class="row-actions">
+          <button class="btn btn-ghost btn-sm" id="zoomToggleBtn" type="button" disabled>Zoom 1:1</button>
+          <a class="btn btn-primary btn-sm disabled" id="downloadPdfBtn" href="#" download>Unduh PDF</a>
+        </div>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="compare" type="button">Before / After</button>
+        <button class="tab" data-tab="prior" type="button">Peta Prior PCD (Kanal ke-4)</button>
+        <button class="tab" data-tab="ocr" type="button">Teks OCR</button>
+      </div>
+
+      <div class="tab-content active" id="tab-compare">
+        <div class="compare-viewport" id="compareViewport">
+          <div class="compare-stage hidden" id="compareStage">
+            <img id="afterImg" alt="Citra sesudah" />
+            <div class="before-clip" id="beforeClip">
+              <img id="beforeImg" alt="Citra sebelum" />
+            </div>
+            <div class="slider-line" id="sliderLine"></div>
+          </div>
+          <p class="empty-hint" id="resultPlaceholder">Hasil perbandingan Sebelum vs Sesudah akan muncul di sini.</p>
+        </div>
+        <div class="slider-control hidden" id="sliderControl">
+          <span>Sesudah (Bersih)</span>
+          <input id="compareSlider" type="range" min="0" max="100" value="50" />
+          <span>Sebelum (Berbayangan)</span>
+        </div>
+      </div>
+
+      <div class="tab-content" id="tab-prior">
+        <div class="prior-viewport">
+          <img id="priorImg" class="hidden" alt="Peta Prior PCD" />
+          <p class="empty-hint" id="priorPlaceholder">Peta iluminasi klasik Prior PCD (kanal ke-4) akan muncul setelah pemrosesan.</p>
+        </div>
+      </div>
+
+      <div class="tab-content" id="tab-ocr">
+        <div class="ocr-header">
+          <span class="muted" id="ocrNote">Belum ada hasil OCR.</span>
+          <button class="btn btn-ghost btn-sm" id="copyOcrBtn" type="button" disabled>Salin Teks</button>
+        </div>
+        <textarea id="ocrText" readonly placeholder="Pratinjau teks hasil ekstraksi OCR akan muncul di sini..."></textarea>
+      </div>
+
+      <div class="timings-bar" id="timingsBar"></div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
