@@ -146,3 +146,98 @@ def prior_to_heatmap_rgb(prior: np.ndarray) -> np.ndarray:
     p_u8 = np.clip(np.asarray(prior, dtype=np.float32) * 255.0, 0.0, 255.0).round().astype(np.uint8)
     bgr = cv2.applyColorMap(p_u8, cv2.COLORMAP_TURBO)
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def remove_shadow_classical_rgb(
+    img_rgb: np.ndarray,
+    ref_size: int = 640,
+    ref_percentile: float = 75.0,
+) -> np.ndarray:
+    """Standalone Classical PCD shadow removal via per-channel Black-Top-Hat + Selective Median."""
+    rgb_u8 = _to_uint8_rgb(img_rgb)
+    rgb_f = rgb_u8.astype(np.float32) / 255.0
+    h, w = rgb_u8.shape[:2]
+
+    L = cv2.cvtColor(rgb_u8, cv2.COLOR_RGB2LAB)[:, :, 0]
+    s = min(h, w) / float(ref_size)
+    k_close = max(5, int(round(15 * s)) | 1)
+    k_med = max(5, int(round(21 * s)) | 1)
+    sigma = max(1.5, 5.0 * s)
+
+    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_close, k_close))
+    tmask = cv2.subtract(cv2.morphologyEx(L, cv2.MORPH_CLOSE, se), L) > 15
+
+    out = np.empty_like(rgb_f)
+    for c in range(3):
+        ch = rgb_u8[:, :, c]
+        cl = cv2.morphologyEx(ch, cv2.MORPH_CLOSE, se)
+        seed = np.where(tmask, cl, ch).astype(np.uint8)
+        bg = cv2.GaussianBlur(cv2.medianBlur(seed, k_med).astype(np.float32) / 255.0, (0, 0), sigma)
+        ref = float(np.percentile(bg, ref_percentile))
+        gain = np.clip(ref / np.maximum(bg, 0.08), 0.5, 4.0)
+        out[:, :, c] = np.clip(rgb_f[:, :, c] * gain, 0.0, 1.0)
+    return out
+
+
+def generate_synthetic_shadow_mask(h: int, w: int, rng: np.random.Generator) -> np.ndarray:
+    """Generate a random hard or soft synthetic shadow mask in [0, 1]."""
+    mask = np.zeros((h, w), dtype=np.float32)
+    shape_type = int(rng.integers(0, 3))
+
+    if shape_type == 0:
+        n_pts = int(rng.integers(4, 8))
+        cx = float(rng.uniform(0.2 * w, 0.8 * w))
+        cy = float(rng.uniform(0.2 * h, 0.8 * h))
+        angles = np.sort(rng.uniform(0.0, 2.0 * np.pi, size=n_pts))
+        radii = rng.uniform(0.22 * min(h, w), 0.65 * max(h, w), size=n_pts)
+        pts = np.stack([cx + radii * np.cos(angles), cy + radii * np.sin(angles)], axis=1).astype(np.int32)
+        cv2.fillPoly(mask, [pts], 1.0)
+    elif shape_type == 1:
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        theta = float(rng.uniform(0.0, 2.0 * np.pi))
+        nx, ny = np.cos(theta), np.sin(theta)
+        proj = nx * (xx - 0.5 * w) + ny * (yy - 0.5 * h)
+        offset = float(rng.uniform(-0.22 * min(h, w), 0.22 * min(h, w)))
+        if rng.random() < 0.5:
+            mask = (proj > offset).astype(np.float32)
+        else:
+            width = float(rng.uniform(0.18 * min(h, w), 0.45 * min(h, w)))
+            mask = (np.abs(proj - offset) < width).astype(np.float32)
+    else:
+        cx = int(rng.uniform(0.15 * w, 0.85 * w))
+        cy = int(rng.uniform(0.15 * h, 0.85 * h))
+        ax1 = int(rng.uniform(0.18 * w, 0.55 * w))
+        ax2 = int(rng.uniform(0.18 * h, 0.55 * h))
+        ang = float(rng.uniform(0.0, 180.0))
+        cv2.ellipse(mask, (cx, cy), (ax1, ax2), ang, 0.0, 360.0, 1.0, -1)
+
+    sigma = float(rng.uniform(1.0, 4.5)) if rng.random() < 0.60 else float(rng.uniform(6.0, 18.0))
+    mask = cv2.GaussianBlur(mask, (0, 0), sigma)
+    return np.clip(mask, 0.0, 1.0).astype(np.float32)
+
+
+def apply_synthetic_shadow(rgb: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Apply multiplicative synthetic shadow with realistic color cast to float32 [0, 1] RGB."""
+    h, w = rgb.shape[:2]
+    s_mask = generate_synthetic_shadow_mask(h, w, rng)
+    base_atten = float(rng.uniform(0.28, 0.72))
+
+    mode_p = float(rng.random())
+    if mode_p < 0.45:
+        tint = np.array([
+            base_atten * float(rng.uniform(0.84, 0.96)),
+            base_atten * float(rng.uniform(0.92, 1.02)),
+            base_atten * float(rng.uniform(1.04, 1.18)),
+        ], dtype=np.float32)
+    elif mode_p < 0.75:
+        tint = np.array([base_atten, base_atten, base_atten], dtype=np.float32)
+    else:
+        tint = np.array([
+            base_atten * float(rng.uniform(1.02, 1.12)),
+            base_atten * float(rng.uniform(0.96, 1.04)),
+            base_atten * float(rng.uniform(0.85, 0.96)),
+        ], dtype=np.float32)
+
+    tint = np.clip(tint, 0.22, 0.85).reshape(1, 1, 3)
+    atten_map = 1.0 - s_mask[..., None] * (1.0 - tint)
+    return np.clip(rgb.astype(np.float32) * atten_map, 0.0, 1.0)

@@ -15,9 +15,9 @@ import torch
 from torch.utils.data import Dataset
 
 try:
-    from src.classical_prior import compute_illumination_prior, compute_pseudo_shadow_mask
+    from src.classical_prior import apply_synthetic_shadow, compute_illumination_prior, compute_pseudo_shadow_mask
 except ImportError:
-    from classical_prior import compute_illumination_prior, compute_pseudo_shadow_mask
+    from classical_prior import apply_synthetic_shadow, compute_illumination_prior, compute_pseudo_shadow_mask
 
 DEFAULT_SD7K_ZIP = os.environ.get(
     "SD7K_ZIP_PATH",
@@ -253,6 +253,7 @@ class SD7KHybridDataset(Dataset):
         work_size: int = 512,
         is_train: bool = True,
         seed: int = 42,
+        synth_prob: float = 0.0,
     ):
         self.filenames = list(filenames)
         self.cache_dir = cache_dir
@@ -260,6 +261,7 @@ class SD7KHybridDataset(Dataset):
         self.work_size = work_size
         self.is_train = is_train
         self.seed = seed
+        self.synth_prob = synth_prob
         self._rng: np.random.Generator | None = None
 
     def _get_rng(self) -> np.random.Generator:
@@ -321,6 +323,11 @@ class SD7KHybridDataset(Dataset):
                 alpha = float(rng.uniform(0.92, 1.08))
                 inp = np.clip(inp * alpha, 0.0, 1.0)
                 tgt = np.clip(tgt * alpha, 0.0, 1.0)
+
+            if self.synth_prob > 0.0 and rng.random() < self.synth_prob:
+                base_img = tgt if rng.random() < 0.5 else inp
+                inp = apply_synthetic_shadow(base_img, rng)
+                pri = compute_illumination_prior(inp, ref_size=640)
         else:
             if (h, w) != (ws, ws):
                 inp = cv2.resize(inp, (ws, ws), interpolation=cv2.INTER_AREA)
